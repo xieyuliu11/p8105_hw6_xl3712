@@ -2,7 +2,7 @@
 title: "p8105_hw6_xl3712"
 author: "Xieyu Liu"
 date: "2026-11-29"
-output: html_document
+output: github_document
 ---
 
 ```{r}
@@ -16,7 +16,7 @@ homicide = read_csv("data/homicide-data.csv")
 
 homicide = homicide|>
   mutate(
-    city_state = paste(city, state, sep = ","),
+    city_state = paste(city, state, sep = ", "),
     solved = if_else(disposition == "Closed by arrest", 1, 0),
     victim_age = as.numeric(victim_age)
   )|>
@@ -32,22 +32,64 @@ homicide = homicide|>
 
 ```{r}
 baltimore = homicide |>
-  filter(city_state == "Baltimore,MD")
+  filter(city_state == "Baltimore, MD")
 
 fit = glm(solved ~ victim_age + victim_sex + victim_race,
           data = baltimore,
           family = binomial())
 
-tidy_fit = broom::tidy(fit, conf.int = T)|>
-  mutate(
-    OR = exp(estimate),
-    OR_low = exp(conf.low),
-    OR_high = exp(conf.high)
-  )
+tidy_fit = broom::tidy(fit, conf.int = T, exponentiate = T)
 
 tidy_fit|>
   filter(term == "victim_sexMale")|>
-  select(term, OR, OR_low, OR_high)
+  select(term, estimate, conf.low, conf.high)
 ```
 
 In Baltimore, after adjusting for victim age and race, male victim's homicides had 57.4% lower odds of being solved compared with female victims (adjusted OR = 0.426, 95% CI:0.324-0.558).
+
+```{r}
+city_results = homicide|>
+  group_by(city_state)|>
+  nest()|>
+  mutate(
+    models = map(data, ~glm(
+      solved ~ victim_age + victim_sex + victim_race,
+      data = .x,
+      family = binomial()
+    )),
+    results = map(models, ~broom::tidy(.x,
+                                       conf.int = T,
+                                       exponentiate = T))
+  )|>
+  select(city_state, results)|>
+  unnest(results)|>
+  filter(term == "victim_sexMale")|>
+  select(city_state, estimate, conf.low, conf.high)
+```
+
+```{r}
+city_results|>
+  mutate(
+    city_state = fct_reorder(city_state, estimate)
+  )|>
+  ggplot(aes(x = city_state, y = estimate))+
+  geom_point()+
+  geom_errorbar(
+    aes(ymin = conf.low, ymax = conf.high),
+    width = 0.2
+  )+
+  geom_hline(
+    yintercept = 1,
+    linetype = "dashed",
+    color = "red"
+  )+
+  coord_flip()+
+  scale_y_log10()+
+  labs(
+    title = "Adjusted odds ratios of homicide solving by city",
+    x = "City",
+    y = "Adjusted odds ratio (male vs female)"
+  )
+```
+
+The plot shows that the adjusted odds ratios vary across cities. Most cities have estimated odds ratios below 1, suggesting that homicides involving male victims generally have lower odds of being solved than those involving female victims, after adjusting for victim age and race. Some cities, such as Long Beach, CA, have relatively wide confidence intervals, indicating less precise estimates. In addition, the confidence intervals for cities like Atlanta, GA, include 1, suggesting that there is insufficient evidence of a statistically significant difference in the odds of solving homicides between male and female victims in that city.
