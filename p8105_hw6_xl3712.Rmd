@@ -1,0 +1,53 @@
+---
+title: "p8105_hw6_xl3712"
+author: "Xieyu Liu"
+date: "2026-11-29"
+output: html_document
+---
+
+```{r}
+library(tidyverse)
+```
+
+## Problem1
+
+```{r}
+homicide = read_csv("data/homicide-data.csv")
+
+homicide = homicide|>
+  mutate(
+    city_state = paste(city, state, sep = ","),
+    solved = if_else(disposition == "Closed by arrest", 1, 0),
+    victim_age = as.numeric(victim_age)
+  )|>
+  filter(!city_state %in% c(
+    "Dallas, TX",
+    "Phoenix, AZ",
+    "Kansas City, MO",
+    "Tulsa, AL"
+  ),
+  victim_race %in% c("White", "Black"))
+```
+
+
+```{r}
+baltimore = homicide |>
+  filter(city_state == "Baltimore,MD")
+
+fit = glm(solved ~ victim_age + victim_sex + victim_race,
+          data = baltimore,
+          family = binomial())
+
+tidy_fit = broom::tidy(fit, conf.int = T)|>
+  mutate(
+    OR = exp(estimate),
+    OR_low = exp(conf.low),
+    OR_high = exp(conf.high)
+  )
+
+tidy_fit|>
+  filter(term == "victim_sexMale")|>
+  select(term, OR, OR_low, OR_high)
+```
+
+In Baltimore, after adjusting for victim age and race, male victim's homicides had 57.4% lower odds of being solved compared with female victims (adjusted OR = 0.426, 95% CI:0.324-0.558).
