@@ -99,6 +99,7 @@ The plot shows that the adjusted odds ratios vary across cities. Most cities hav
 ```{r}
 library(p8105.datasets)
 library(broom)
+library(modelr)
 data("weather_df")
 ```
 
@@ -112,7 +113,7 @@ tidy(weather_fit)
 ```{r}
 set.seed(1)
 results = weather_df|>
-  modelr::bootstrap(n = 5000)|>
+  bootstrap(n = 5000)|>
   mutate(
     models = map(strap, \(df) lm(tmax ~ tmin + prcp, data = df))
   )
@@ -175,3 +176,183 @@ results|>
 ```
 
 The 95% bootstrap CI for $R^2$ was (0.934, 0.947), and the 95% bootstrap CI for the coefficient ratio $\hat{\beta}_{tmin}/\hat{\beta}_{prcp}$ was (-280, -126).
+
+
+## Problem3
+```{r}
+birthweight_raw = read_csv("data/birthweight.csv")|>
+  janitor::clean_names()
+
+glimpse(birthweight_raw)
+```
+
+
+```{r}
+birthweight = birthweight_raw|>
+  mutate(
+    babysex = factor(
+      babysex,
+      levels = c(1,2),
+      labels = c("male","female")
+    ),
+    frace = factor(
+      frace,
+      levels = c(1,2,3,4,8,9),
+      labels = c("White", "Black", "Asian", "Puerto Rican", "Other", "Unknown")
+    ),
+    mrace = factor(
+      mrace,
+      levels = c(1,2,3,4,8),
+      labels = c("White", "Black", "Asian", "Puerto Rican", "Other")
+    ),
+    malform = factor(
+      malform,
+      levels = c(0,1),
+      labels = c("absent","present")
+    )
+  )
+```
+
+I converted the numerically coded variables,`babysex`, `frace`, `mrace`, and `malform`, to factors with meaningful labels.
+
+
+```{r}
+birthweight |> summarise(across(everything(), ~ sum(is.na(.x))))
+```
+
+There were no missing values in the dataset.
+
+
+```{r}
+model_full = lm(
+  bwt ~ babysex + bhead + blength + gaweeks + delwt + fincome + frace + malform +
+    menarche + mheight + momage + mrace + parity + ppbmi + ppwt + smoken + wtgain,
+  data = birthweight
+)
+```
+
+I used a combination of clinical rationale and data-driven model selection. Infant measures (e.g. baby head circumference, and baby length), gestational age, maternal physical characteristics (e.g. mother's height), smoking status, and gestational weight gain may plausibly be associated with birth weight. I excluded `pnumlbw` and `pnumgsa` because both variables contained only zeros and therefore provided no information for regression modeling.
+
+
+```{r}
+model_step = step(model_full, direction = "backward", trace = 0)
+
+formula(model_step)
+
+tidy(model_step)
+glance(model_step)
+```
+
+```{r}
+model = lm(bwt ~ babysex + bhead + blength + gaweeks + delwt + fincome + mheight + mrace + parity + ppwt + smoken, data = birthweight)
+```
+
+I used backward selection based on AIC. The resulting proposed model included infant sex, head circumference, baby length, gestational age, maternal delivery weight, family income, maternal height and race, parity, pre-pregnancy weight, and smoking during pregnancy.
+
+
+```{r}
+birthweight|>
+  add_predictions(model)|>
+  add_residuals(model)|>
+  ggplot(aes(x = pred, y = resid))+
+  geom_point(alpha = .35) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red")+
+  geom_smooth(
+    method = "loess",
+    se = F,
+    color = "blue"
+  )+
+  labs(
+    title = "Residuals vs fitted values",
+    x = "Fitted values (grams)",
+    y = "Residuals (grams)"
+  )
+```
+
+Residuals are generally centered around zero for the majority of fitted values. However, the LOESS smooth curve is clearly positive at very low fitted values and becomes slightly negative at higher fitted values. This suggests that the model tends to underpredict birth weight at the low end an slightly overpredict it at the high end. There are also a few large positive residuals among observations with very low fitted values. Thus, the linear model appears broadly reasonable for most observations, but its fit is less satisfactory at the extremes of the birth weight distribution.
+
+
+
+```{r}
+set.seed(2)
+
+cv_df = crossv_mc(birthweight, n = 100)|>
+  mutate(
+    train = map(train, as_tibble),
+    test = map(test, as_tibble)
+  )
+```
+
+```{r}
+cv_results = cv_df|>
+  mutate(
+   proposed_fit = map(
+      train,
+      ~lm(bwt ~ babysex + bhead + blength + gaweeks + delwt + fincome + mheight + mrace + parity + ppwt + smoken, data = .x)
+    ),
+    length_ga_fit = map(
+      train,
+      ~lm(bwt ~ blength + gaweeks, data = .x)
+    ),
+   interaction_fit = map(
+     train,
+     ~lm(bwt ~ bhead * blength * babysex, data = .x)
+   )
+  )
+```
+
+```{r}
+cv_results = cv_results|>
+  mutate(
+    rmse_proposed = map2_dbl(
+      proposed_fit, test,
+      ~ rmse(model = .x, data = .y)
+    ),
+    rmse_length_ga = map2_dbl(
+      length_ga_fit, test,
+      ~ rmse(model = .x, data = .y)
+    ),
+    rmse_interaction = map2_dbl(
+      interaction_fit, test,
+      ~ rmse(model = .x, data = .y)
+    )
+  )
+```
+
+To evaluate predictive performance, I conducted cross-validation with 100 random train-test splits. For each split, I fit the three candidate models using the training data and calculated RMSE using the corresponding test data.
+
+
+```{r}
+cv_results |>
+  select(rmse_proposed, rmse_length_ga, rmse_interaction)|>
+  pivot_longer(
+    everything(),
+    names_to = "model",
+    values_to = "rmse"
+  )|>
+  mutate(
+    model = recode(
+      model,
+      rmse_proposed = "Proposed model",
+      rmse_length_ga = "Length + gestational age",
+      rmse_interaction = "Head circumference, length, sex + interactions"
+    )
+  )|>
+  ggplot(aes(x = model, y = rmse))+
+  geom_violin(alpha = .7)+
+  labs(
+    x = NULL,
+    y = "Cross-validated RMSE(grams)",
+    title = "Comparison of cross-validated prediction error"
+  )
+
+
+cv_results|>
+  summarise(
+    proposed_rmse = mean(rmse_proposed),
+    length_ga_rmse = mean(rmse_length_ga),
+    interaction_rmse = mean(rmse_interaction)
+  )
+```
+
+The violin plot shows the distribution of RMSE across 100 random train-test splits, with lower values indicating better predictive performance. The proposed model had the lowest mean RMSE (274 grams), followed by the interaction model (290 grams). The model using only birth length and gestation age had substantially higher prediction error (336 grams). Therefore, the proposed model had the best out-of-sample predictive performance, although its advantage over the interaction model was modest.
