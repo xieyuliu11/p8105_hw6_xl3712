@@ -93,3 +93,85 @@ city_results|>
 ```
 
 The plot shows that the adjusted odds ratios vary across cities. Most cities have estimated odds ratios below 1, suggesting that homicides involving male victims generally have lower odds of being solved than those involving female victims, after adjusting for victim age and race. Some cities, such as Long Beach, CA, have relatively wide confidence intervals, indicating less precise estimates. In addition, the confidence intervals for cities like Atlanta, GA, include 1, suggesting that there is insufficient evidence of a statistically significant difference in the odds of solving homicides between male and female victims in that city.
+
+
+## Problem2
+```{r}
+library(p8105.datasets)
+library(broom)
+data("weather_df")
+```
+
+```{r}
+weather_fit = lm(tmax ~ tmin + prcp, data = weather_df)
+glance(weather_fit)
+tidy(weather_fit)
+```
+
+
+```{r}
+set.seed(1)
+results = weather_df|>
+  modelr::bootstrap(n = 5000)|>
+  mutate(
+    models = map(strap, \(df) lm(tmax ~ tmin + prcp, data = df))
+  )
+```
+
+
+```{r}
+results = results|>
+  mutate(
+    r_squared = map_dbl(models, \(model) {glance(model)|> pull(r.squared)}
+  ))
+
+results = results|>
+  mutate(
+    coefficients = map(models, tidy),
+    beta_ratio = map_dbl(
+      coefficients,\(coefs){
+        beta_tmin = coefs |> filter(term == "tmin") |> pull(estimate)
+        beta_prcp = coefs |> filter(term == "prcp") |> pull(estimate)
+        
+        beta_tmin/beta_prcp
+      }
+    )
+  )
+```
+
+
+```{r}
+results |>
+  ggplot(aes(x = r_squared)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 40)+
+  geom_density()+
+  labs(
+    title = "Bootstrap distribution of R-squared",
+    x = expression(R^2),
+    y = "Density"
+  )
+
+results |>
+  ggplot(aes(x = beta_ratio))+
+  geom_histogram(aes(y = after_stat(density)), bins = 40)+
+  geom_density()+
+  labs(
+    title = "Bootstrap distribution of coefficient ratio",
+    x = expression(hat(beta)[tmin] / hat(beta)[prcp]),
+    y = "Density"
+  )
+```
+
+The bootstrap distribution of $R^2$ is approximately symmetric and tightly concentrated around 0.941, suggesting taht the model fit is stable across bootstrap samples. The bootstrap distribution of the coefficient ratio is unimodal but left-skewed, with a long left tail, indicating greater and asymmetric sampling variability.
+
+```{r}
+results|>
+  summarise(
+    r_squared_lower = quantile(r_squared, 0.025),
+    r_squared_upper = quantile(r_squared, 0.975),
+    beta_ratio_lower = quantile(beta_ratio, 0.025),
+    beta_ratio_upper = quantile(beta_ratio, 0.975)
+  )
+```
+
+The 95% bootstrap CI for $R^2$ was (0.934, 0.947), and the 95% bootstrap CI for the coefficient ratio $\hat{\beta}_{tmin}/\hat{\beta}_{prcp}$ was (-280, -126).
